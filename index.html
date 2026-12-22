@@ -686,13 +686,14 @@ function studentStats(sid) {
   const avg = scored.length ? scored.reduce((s, e) => s + e.pct, 0) / scored.length : null;
   const cnt = { present: 0, late: 0, left: 0, absent: 0, excused: 0 };
   ev.forEach(e => cnt[e.att] = (cnt[e.att] || 0) + 1);
+  const attendedDays = new Set(ev.filter(e => isScored(e.att)).map(e => e.date)).size;
   const stu = st.students[sid]; const rd = reqDocs();
   const docsDone = rd.filter(d => docOf(stu, d.name)).length;
   let docScore = 0, docMax = 0, docGraded = 0;
   const lgAll = rd.filter(isLog), lgKeep = bestDocs(lgAll, stu, LOG_BEST); const logDropped = lgAll.filter(d => !lgKeep.includes(d)).map(d => d.name);
   rd.forEach(d => { if (logDropped.includes(d.name)) return; const v = docOf(stu, d.name); docMax += docMx(d); if (v && typeof v.score === 'number') { docScore += v.score; docGraded++; } });
   const dv = scored.map(dailyPct).filter(Boolean); const dAvg = dv.length ? dv.reduce((a, b) => a + b.pct, 0) / dv.length : null;
-  return { dAvg, ev, scored, avg, cnt, docsDone, docScore, docMax, docGraded, logDropped, last: scored[scored.length - 1] };
+  return { dAvg, ev, scored, avg, cnt, attendedDays, docsDone, docScore, docMax, docGraded, logDropped, last: scored[scored.length - 1] };
 }
 function schedule() {
   const semStart = getGSet('semStart', '');
@@ -705,7 +706,15 @@ function schedule() {
   return out.sort();
 }
 function weekOf(d) { const semStart = getGSet('semStart', ''); if (!semStart) return null; return Math.floor((parse(d) - parse(semStart)) / 864e5 / 7) + 1; }
-function evalDates() { const m = {}; Object.values(st.evals).forEach(e => { m[e.date] = (m[e.date] || 0) + 1; }); return m; }
+function evalDates(attendedOnly = false) {
+  const groupIds = new Set(groupStudents().map(({ id }) => id));
+  const studentsByDate = {};
+  Object.values(st.evals).forEach(e => {
+    if (!groupIds.has(e.sid) || (attendedOnly && !isScored(e.att))) return;
+    (studentsByDate[e.date] ||= new Set()).add(e.sid);
+  });
+  return Object.fromEntries(Object.entries(studentsByDate).map(([date, ids]) => [date, ids.size]));
+}
 function dayStatus(d, sched, evd) {
   const cancelled = getGSet('cancelled', []).includes(d);
   const isSched = sched.includes(d) || !!evd[d];
@@ -737,7 +746,7 @@ const defHours = () => span(st.settings.shiftStart, st.settings.shiftEnd);
 const dayTimes = d => { const o = getGSet('dayHours', {})[d]; return o ? { start: o.start, end: o.end, custom: true } : { start: st.settings.shiftStart, end: st.settings.shiftEnd, custom: false }; };
 const dayH = d => getGSet('cancelled', []).includes(d) ? 0 : (() => { const x = dayTimes(d); return span(x.start, x.end); })();
 function calSummary() {
-  const sched = schedule(), evd = evalDates(), t = today();
+  const sched = schedule(), evd = evalDates(), attended = evalDates(true), t = today();
   const cancelled = getGSet('cancelled', []), extras = getGSet('extraDays', []);
   const active = sched.filter(d => !cancelled.includes(d));
   const done = active.filter(d => d < t).length;
@@ -746,7 +755,7 @@ function calSummary() {
   const reqH = original * defHours();
   const planH = active.reduce((a, d) => a + dayH(d), 0);
   const doneH = active.filter(d => d < t).reduce((a, d) => a + dayH(d), 0);
-  return { sched, evd, total: active.length, done, left: active.length - done, next, reqH, planH, doneH, gapH: reqH - planH };
+  return { sched, evd, attended, total: active.length, done, left: active.length - done, next, reqH, planH, doneH, gapH: reqH - planH };
 }
 
 /* ---------- Render ---------- */
@@ -848,7 +857,7 @@ function calendarTab(cs) {
     <div class="field"><label>أيام الدوام بالأسبوع</label><div class="wk">${DOW.map(([n, l]) => `<button class="chipday" data-act="dow:${n}" aria-pressed="${(getGSet('clinicalDays', [6])).includes(n)}">${l}</button>`).join('')}</div></div>
   </div>`;
   if (!semStart) return `<div class="section-h"><h2>جدول الدوام</h2></div>` + setup + `<div class="empty"><p>اختار تاريخ بداية الفصل وأيام الدوام، وبيطلعلك كاليندر فيه كل أيام الدوام اللي داومتوها واللي جاية.</p></div>`;
-  const { sched, evd, total, done, left, next, reqH, planH, doneH, gapH } = cs;
+  const { sched, evd, attended, total, done, left, next, reqH, planH, doneH, gapH } = cs;
   const origDays = sched.filter(d => !extras.includes(d)).length;
   const stats = `<div class="stats"><div class="stat"><div class="k">داومنا فعلياً</div><div class="v">${done}<small> يوم</small></div></div>
     <div class="stat"><div class="k">بالساعات بتعادل</div><div class="v" style="color:${eqDays(doneH) > done + 0.05 ? 'var(--good)' : 'inherit'}">${fmtD(eqDays(doneH))}<small> يوم</small></div></div>
@@ -886,7 +895,7 @@ function calendarTab(cs) {
   if (st.calSel) {
     const d = st.calSel; const stt = dayStatus(d, sched, evd); const wk = weekOf(d);
     const isExtra = extras.includes(d); const inSched = sched.includes(d);
-    const n = evd[d] || 0; const nStud = groupStudents().length;
+    const n = attended[d] || 0; const nStud = groupStudents().length;
     const pill = stt ? `<span class="pill ${({ done: 'accent', upcoming: 'info', today: 'warn', cancelled: 'muted' })[stt]}">${({ done: 'داومنا', upcoming: 'دوام قادم', today: 'اليوم', cancelled: 'ملغى' })[stt]}</span>` : '<span class="pill muted">مش يوم دوام</span>';
     const btns = [];
     if (inSched && stt !== 'cancelled') btns.push(`<button class="btn small" data-act="cal-cancel:${d}">إلغاء هاليوم (عطلة)</button>`);
@@ -909,7 +918,7 @@ function calendarTab(cs) {
         ${open ? `<div class="list" style="margin-top:6px">${groupStudents().map(stu => `<div class="item" style="flex-wrap:wrap;gap:8px"><span class="main" style="min-width:110px;font-weight:600">${esc(stu.name)}</span>
           <span class="wk">${(s.departments || []).map(dp => `<button class="chipday" style="padding:4px 9px;font-size:12.5px" data-act="sdept:${d}:${stu.id}:${esc(dp)}" aria-pressed="${deptFor(stu.id, d) === dp}">${esc(dp)}</button>`).join('')}</span></div>`).join('')}</div>` : ''}</div>`; })() : ''}` : ''}
       ${stt === 'cancelled' ? `<div class="field"><label for="cancelNote">سبب الإلغاء / ملاحظة</label><input id="cancelNote" dir="auto" value="${esc(cnotes[d] || '')}" data-change="cancelNote" data-d="${d}" placeholder="مثلاً: عطلة رسمية، إضراب، امتحانات…"></div>` : ''}
-      ${n ? `<div class="meta num" style="color:var(--ink-2);font-size:13.5px">تقييمات هاليوم: ${n} من ${nStud} طالب</div>` : ''}
+      ${n ? `<div class="meta num" style="color:var(--ink-2);font-size:13.5px">طلاب داوموا هاليوم: ${n} من ${nStud} طالب</div>` : ''}
       <div class="row">${btns.join('')}</div></div>`;
   }
   // weeks list
@@ -2006,10 +2015,10 @@ function evalRows(sids) {
 function summaryRows(sids) {
   const set = st.settings;
   const rd = reqDocs();
-  const head = ['اسم الطالب', 'الرقم الجامعي', 'الهاتف', 'أيام مسجلة', 'حاضر', 'متأخر', 'غادر أثناء الدوام', 'غائب', 'غياب بعذر', 'متوسط التقييم %', 'متوسط التسليمات اليومية %', ...rd.map(d => d.max ? `${d.name} (من ${fmtN(d.max)})` : d.name), 'مجموع علامات الأوراق', 'معلومات إضافية'];
+  const head = ['اسم الطالب', 'الرقم الجامعي', 'الهاتف', 'أيام الحضور', 'حاضر', 'متأخر', 'غادر أثناء الدوام', 'غائب', 'غياب بعذر', 'متوسط التقييم %', 'متوسط التسليمات اليومية %', ...rd.map(d => d.max ? `${d.name} (من ${fmtN(d.max)})` : d.name), 'مجموع علامات الأوراق', 'معلومات إضافية'];
   const rows = [head];
   sids.forEach(sid => { const s = st.students[sid]; const x = studentStats(sid);
-    rows.push([s.name, s.bu || '', s.phone || '', x.ev.length, x.cnt.present, x.cnt.late, x.cnt.left, x.cnt.absent, x.cnt.excused, x.avg != null ? Math.round(x.avg * 10) / 10 : '', x.dAvg != null ? Math.round(x.dAvg * 10) / 10 : '',
+    rows.push([s.name, s.bu || '', s.phone || '', x.attendedDays, x.cnt.present, x.cnt.late, x.cnt.left, x.cnt.absent, x.cnt.excused, x.avg != null ? Math.round(x.avg * 10) / 10 : '', x.dAvg != null ? Math.round(x.dAvg * 10) / 10 : '',
       ...rd.map(d => { const v = docOf(s, d.name); return !v ? 'لم يسلّم' : typeof v.score === 'number' ? v.score : 'سلّم بدون علامة'; }),
       x.docMax ? `${fmtN(x.docScore)} / ${fmtN(x.docMax)}` : (x.docGraded ? fmtN(x.docScore) : ''), s.notes || '']); });
   return sheetOf(rows, [22, 12, 13, 10, 7, 7, 14, 7, 9, 13, 18, ...rd.map(() => 16), 18, 30]);
@@ -2020,9 +2029,9 @@ function libRows(map, drug) {
   return sheetOf(rows, [30, 8, 12]);
 }
 function calRows() {
-  const cs = calSummary(); const { sched, evd } = cs; const rows = [['الأسبوع', 'التاريخ', 'اليوم', 'القسم', 'الحالة', 'من', 'إلى', 'الساعات', 'عدد التقييمات', 'ملاحظة']];
+  const cs = calSummary(); const { sched, evd, attended } = cs; const rows = [['الأسبوع', 'التاريخ', 'اليوم', 'القسم', 'الحالة', 'من', 'إلى', 'الساعات', 'عدد الطلاب الحاضرين', 'ملاحظة']];
   sched.forEach(d => { const s = dayStatus(d, sched, evd); const tm = dayTimes(d); const c = s === 'cancelled';
-    rows.push([weekOf(d), d, dayName(d), c ? '' : Object.entries(deptCounts(d)).map(([k, v]) => Object.keys(st.students).length ? `${k} (${v})` : k).join('، ') || deptOf(d), ({ done: 'داومنا', upcoming: 'قادم', today: 'اليوم', cancelled: 'ملغى' })[s] || '', c ? '' : tm.start, c ? '' : tm.end, Math.round(dayH(d) * 100) / 100, evd[d] || 0, c ? (getGSet('cancelNotes', {})[d] || '') : '']); });
+    rows.push([weekOf(d), d, dayName(d), c ? '' : Object.entries(deptCounts(d)).map(([k, v]) => Object.keys(st.students).length ? `${k} (${v})` : k).join('، ') || deptOf(d), ({ done: 'داومنا', upcoming: 'قادم', today: 'اليوم', cancelled: 'ملغى' })[s] || '', c ? '' : tm.start, c ? '' : tm.end, Math.round(dayH(d) * 100) / 100, attended[d] || 0, c ? (getGSet('cancelNotes', {})[d] || '') : '']); });
   rows.push([]); rows.push(['المطلوب بالفصل', '', '', '', '', '', '', Math.round(cs.reqH * 100) / 100]);
   rows.push(['المجدول', '', '', '', '', '', '', Math.round(cs.planH * 100) / 100]); rows.push(['داومنا', '', '', '', '', '', '', Math.round(cs.doneH * 100) / 100]);
   rows.push(['أيام داومناها فعلياً', '', '', '', '', '', '', cs.done]); rows.push(['بالساعات بتعادل (يوم)', '', '', '', '', '', '', Math.round(eqDays(cs.doneH) * 10) / 10]);
