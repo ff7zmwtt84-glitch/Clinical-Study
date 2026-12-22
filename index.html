@@ -2126,10 +2126,19 @@ function runPrint(html) {
   runPrint.clean = clean;
   window.addEventListener('afterprint', onAfter); document.addEventListener('pointerdown', onTap, true);
   let fired = false;
-  const go = () => { if (fired) return; fired = true; const fr = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
-    fr.catch(() => {}).then(() => requestAnimationFrame(() => setTimeout(() => { void root.offsetHeight; printedAt = Date.now(); try { window.print(); } catch (e) { toast('المتصفح منع الطباعة'); } }, 200))); };
-  const pend = [...root.querySelectorAll('img')].filter(im => !im.complete);
-  if (pend.length) { let n = pend.length; const fin = () => { if (--n <= 0) go(); }; pend.forEach(im => { im.addEventListener('load', fin); im.addEventListener('error', () => setTimeout(fin, 30)); }); setTimeout(go, 15000); } else go();
+  const mobile = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const invoke = () => { void root.offsetHeight; printedAt = Date.now(); try { window.print(); } catch (e) { clean(false); toast('المتصفح منع الطباعة'); } };
+  const go = () => {
+    if (fired) return; fired = true;
+    if (mobile) { invoke(); return; }
+    const fr = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+    fr.catch(() => {}).then(() => requestAnimationFrame(() => setTimeout(invoke, 200)));
+  };
+  if (mobile) go();
+  else {
+    const pend = [...root.querySelectorAll('img')].filter(im => !im.complete);
+    if (pend.length) { let n = pend.length; const fin = () => { if (--n <= 0) go(); }; pend.forEach(im => { im.addEventListener('load', fin); im.addEventListener('error', () => setTimeout(fin, 30)); }); setTimeout(go, 15000); } else go();
+  }
 }
 // ---- طباعة تقييمات المتطلبات (نماذج التقييم الداخلية مع العلامات) ----
 // اللوغ بينطبع بس إذا انقيّم على النموذج الداخلي وإله علامات
